@@ -78,6 +78,48 @@ const sourceList = z.string().refine(
   'Expected one or more supported, comma-delimited mileage program sources'
 );
 
+const timeOfDay = z
+  .string()
+  .regex(
+    /^([01]\d|2[0-3]):[0-5]\d$/,
+    'Expected a local time in HH:MM 24-hour format'
+  );
+
+const currencyCode = z
+  .string()
+  .regex(/^[A-Za-z]{3}$/, 'Expected a three-letter currency code');
+
+/**
+ * Output controls shared by every tool that renders a compact table.
+ * Spread these into the schema rather than redeclaring them.
+ */
+export const outputControlFields = {
+  raw: z
+    .boolean()
+    .optional()
+    .describe(
+      'Return the full unprojected Seats.aero JSON instead of the compact table. This can be tens of thousands of tokens and is capped at 60,000 characters; only use it when a specific field is missing from the compact output.'
+    ),
+  maxRows: z
+    .number()
+    .int()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      'Maximum rows to render in the compact table (default 25). Ignored when raw is true.'
+    ),
+  rawMaxChars: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(500_000)
+    .optional()
+    .describe(
+      'Character cap applied when raw is true (default 60000). Set to 0 to disable the cap.'
+    ),
+} as const;
+
 export const GetFlightsSchema = z.object({
   originAirport: airportList.describe(
     'Origin airport codes, comma-delimited when searching multiple airports (for example, SFO,LAX).'
@@ -117,7 +159,7 @@ export const GetFlightsSchema = z.object({
     .min(10)
     .max(1000)
     .optional()
-    .describe('Maximum results to return (10-1000; default 500).'),
+    .describe('Maximum results to return (10-1000; default 100).'),
   order_by: z
     .literal('lowest_mileage')
     .optional()
@@ -152,6 +194,7 @@ export const GetFlightsSchema = z.object({
     .boolean()
     .optional()
     .describe('Return fewer trip fields when include_trips is enabled.'),
+  ...outputControlFields,
 });
 
 export const GetBulkAvailSchema = z.object({
@@ -180,17 +223,19 @@ export const GetBulkAvailSchema = z.object({
     .min(10)
     .max(1000)
     .optional()
-    .describe('Maximum results to return (10-1000; default 500).'),
+    .describe('Maximum results to return (10-1000; default 100).'),
   skip: z.number().int().nonnegative().optional(),
   cursor: z.number().int().nonnegative().optional(),
   include_filtered: z
     .boolean()
     .optional()
     .describe('Include raw results normally removed by dynamic-price filters.'),
+  ...outputControlFields,
 });
 
 export const GetRoutesSchema = z.object({
   source: z.enum(SOURCES).describe('Mileage program source to list routes for.'),
+  ...outputControlFields,
 });
 
 export const GetTripsSchema = z.object({
@@ -199,6 +244,7 @@ export const GetTripsSchema = z.object({
     .boolean()
     .optional()
     .describe('Include dynamically-priced trips that are normally filtered out.'),
+  ...outputControlFields,
 });
 
 export const LiveSearchSchema = z.object({
@@ -221,6 +267,210 @@ export const LiveSearchSchema = z.object({
     .max(9)
     .optional()
     .describe('Number of adult passengers to search for (1-9; default 1).'),
+  ...outputControlFields,
+});
+
+const maxPages = (max: number, fallback: number) =>
+  z
+    .number()
+    .int()
+    .min(1)
+    .max(max)
+    .optional()
+    .describe(
+      `Upstream pages to fetch (1-${max}; default ${fallback}). Each page is one Seats.aero API call against the ~1,000/day quota.`
+    );
+
+export const PriceCalendarSchema = z.object({
+  originAirport: airportList.describe(
+    'Origin airport codes, comma-delimited when searching multiple airports.'
+  ),
+  destinationAirport: airportList.describe(
+    'Destination airport codes, comma-delimited when searching multiple airports.'
+  ),
+  startDate: date.describe('First date of the range, in YYYY-MM-DD format.'),
+  endDate: date.describe('Last date of the range, in YYYY-MM-DD format.'),
+  cabins: cabinList
+    .optional()
+    .describe('Cabins to price, comma-delimited. Defaults to economy,business.'),
+  sources: sourceList
+    .optional()
+    .describe('Mileage programs to include. Omit to include every program.'),
+  carriers: z
+    .string()
+    .regex(/^[A-Za-z0-9]{2}(,[A-Za-z0-9]{2})*$/)
+    .optional()
+    .describe('Two-character carrier codes, comma-delimited (for example, DL,AA).'),
+  onlyDirect: z
+    .boolean()
+    .optional()
+    .describe('Only consider dates with a nonstop award available.'),
+  maxPages: maxPages(5, 2),
+  ...outputControlFields,
+});
+
+export const FindItinerariesSchema = z.object({
+  originAirport: airportList.describe('Origin airport codes, comma-delimited.'),
+  destinationAirport: airportList.describe(
+    'Destination airport codes, comma-delimited.'
+  ),
+  startDate: date.describe('Earliest departure date, in YYYY-MM-DD format.'),
+  endDate: date
+    .optional()
+    .describe('Latest departure date. Defaults to startDate.'),
+  cabin: z
+    .enum(CABIN_CLASSES)
+    .describe('Cabin to rank. Seat counts and mileage are read for this cabin.'),
+  departAfter: timeOfDay
+    .optional()
+    .describe('Earliest local departure time at the origin, HH:MM.'),
+  departBefore: timeOfDay
+    .optional()
+    .describe(
+      'Latest local departure time at the origin, HH:MM. When earlier than departAfter the window wraps past midnight.'
+    ),
+  arriveAfter: timeOfDay
+    .optional()
+    .describe('Earliest local arrival time at the destination, HH:MM.'),
+  arriveBefore: timeOfDay
+    .optional()
+    .describe('Latest local arrival time at the destination, HH:MM.'),
+  maxStops: z
+    .number()
+    .int()
+    .min(0)
+    .max(3)
+    .optional()
+    .describe('Maximum stops. Zero also restricts the upstream query to nonstops.'),
+  minSeats: z
+    .number()
+    .int()
+    .min(1)
+    .max(9)
+    .optional()
+    .describe('Minimum remaining award seats required (default 1).'),
+  maxDurationMinutes: z
+    .number()
+    .int()
+    .min(60)
+    .max(2880)
+    .optional()
+    .describe('Maximum total trip duration in minutes.'),
+  sortBy: z
+    .enum(['mileage', 'duration', 'departure'])
+    .optional()
+    .describe('Ranking order (default mileage).'),
+  sources: sourceList.optional().describe('Mileage programs to include.'),
+  carriers: z
+    .string()
+    .regex(/^[A-Za-z0-9]{2}(,[A-Za-z0-9]{2})*$/)
+    .optional()
+    .describe('Two-character carrier codes, comma-delimited.'),
+  maxPages: maxPages(3, 1),
+  ...outputControlFields,
+});
+
+export const CompareProgramsSchema = z.object({
+  originAirport: airportList.describe('Origin airport codes, comma-delimited.'),
+  destinationAirport: airportList.describe(
+    'Destination airport codes, comma-delimited.'
+  ),
+  startDate: date.describe('Earliest departure date, in YYYY-MM-DD format.'),
+  endDate: date
+    .optional()
+    .describe('Latest departure date. Defaults to startDate.'),
+  cabin: z.enum(CABIN_CLASSES).describe('Cabin to compare.'),
+  minSeats: z
+    .number()
+    .int()
+    .min(1)
+    .max(9)
+    .optional()
+    .describe('Minimum remaining award seats required (default 1).'),
+  flightNumbers: z
+    .string()
+    .regex(
+      /^[A-Za-z0-9]{2}\d{1,4}(,[A-Za-z0-9]{2}\d{1,4})*$/,
+      'Expected comma-delimited flight numbers such as AA1233 or UA930,UA1705'
+    )
+    .optional()
+    .describe('Only compare itineraries built from these flight numbers.'),
+  includeSingleProgram: z
+    .boolean()
+    .optional()
+    .describe(
+      'Also show flights sold by only one program (default false, which hides them).'
+    ),
+  sources: sourceList.optional().describe('Mileage programs to include.'),
+  maxPages: maxPages(3, 1),
+  ...outputControlFields,
+});
+
+const amountBasis = z
+  .enum(['per_passenger', 'total'])
+  .describe('Whether the amount is per passenger or the total for all passengers.');
+
+export const ValueAwardSchema = z.object({
+  cashPrice: z
+    .number()
+    .positive()
+    .describe('Cash price of the equivalent revenue ticket.'),
+  cashPriceBasis: amountBasis
+    .optional()
+    .describe('Basis of cashPrice (default per_passenger).'),
+  cashCurrency: currencyCode
+    .optional()
+    .describe('Currency of cashPrice (default USD).'),
+  passengers: z
+    .number()
+    .int()
+    .min(1)
+    .max(9)
+    .optional()
+    .describe('Number of passengers the redemption must cover (default 1).'),
+  targetCpm: z
+    .number()
+    .positive()
+    .optional()
+    .describe(
+      'Your baseline valuation in cents per mile (for example 1.4) to compare each award against.'
+    ),
+  awards: z
+    .array(
+      z.object({
+        label: z
+          .string()
+          .max(60)
+          .optional()
+          .describe('Short identifier, for example "alaska J AS6".'),
+        source: z
+          .enum(SOURCES)
+          .optional()
+          .describe('Mileage program for this award.'),
+        miles: z.number().positive().describe('Mileage cost of the award.'),
+        milesBasis: amountBasis
+          .optional()
+          .describe('Basis of miles (default per_passenger).'),
+        taxes: z
+          .number()
+          .nonnegative()
+          .optional()
+          .describe('Cash taxes and surcharges for the award (default 0).'),
+        taxesBasis: amountBasis
+          .optional()
+          .describe('Basis of taxes (default per_passenger).'),
+        taxesCurrency: currencyCode
+          .optional()
+          .describe(
+            'Currency of taxes. If it differs from cashCurrency the taxes are excluded rather than converted, and the row is flagged.'
+          ),
+      })
+    )
+    .min(1)
+    .max(20)
+    .describe(
+      'Candidate awards to value, typically copied from find_itineraries or compare_programs output.'
+    ),
 });
 
 export type CabinClass = (typeof CABIN_CLASSES)[number];

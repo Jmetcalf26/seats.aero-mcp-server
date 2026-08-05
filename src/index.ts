@@ -1,12 +1,20 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import {
+  CompareProgramsSchema,
+  FindItinerariesSchema,
   GetBulkAvailSchema,
   GetFlightsSchema,
   GetRoutesSchema,
   GetTripsSchema,
   LiveSearchSchema,
+  PriceCalendarSchema,
+  ValueAwardSchema,
 } from './schema.js';
+import { compareProgramsTool } from './tools/analysis/comparePrograms.js';
+import { findItinerariesTool } from './tools/analysis/findItineraries.js';
+import { priceCalendarTool } from './tools/analysis/priceCalendar.js';
+import { valueAwardTool } from './tools/analysis/valueAward.js';
 import { getBulkAvailTool } from './tools/flights/getBulkAvail.js';
 import { getFlightsTool } from './tools/flights/getFlights.js';
 import { getRoutesTool } from './tools/flights/getRoutes.js';
@@ -19,41 +27,53 @@ const readOnlyToolAnnotations = {
   openWorldHint: true,
 } as const;
 
+/** value_award is a local calculator — it touches no external system. */
+const pureToolAnnotations = {
+  readOnlyHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
 function createServer() {
   const server = new McpServer(
     {
       name: 'seats-mcp',
-      version: '1.1.0',
+      version: '1.2.0',
     },
     {
       instructions: `This server provides tools to search for award flight availability through seats.aero.
 
-Available tools:
-1. get_flights: Search for specific flight routes between airports
-   - Requires origin and destination airports
-   - Optional filters for dates, cabin class, and carriers
-   - Returns detailed flight information including pricing
+Responses are compact tables, not raw JSON. Every search tool accepts raw: true to return the full
+Seats.aero payload instead — those can exceed 100,000 characters, so use raw only when a specific
+field is missing from the compact output. maxRows controls how many rows are rendered.
 
-2. get_bulk_avail: Search cached bulk availability across regions
-   - Requires a specific airline source
-   - Optional filters for cabin class, dates, and regions
-   - Returns available award seats for the specified airline
+Search tools (each call consumes partner API quota, roughly 1,000 calls/day):
+1. get_flights: cached search for a route and date range. 1 API call.
+   - Requires origin and destination airports; optional dates, cabins, carriers, and sources.
+2. get_bulk_avail: cached availability for one mileage program, optionally by region. 1 API call.
+3. get_routes: every route tracked for one mileage program. 1 API call, thousands of rows.
+4. get_trips: flight-level detail for one Availability ID returned by get_flights. 1 API call.
+5. live_search: live search for one exact route, date, and program. 1 API call, takes 5-15 seconds.
 
-3. get_routes: Search for routes for a particular source
-   - Requires a specific airline source
+Analysis tools (these derive the answer server-side — prefer them over post-processing raw JSON):
+6. price_calendar: cheapest miles per date across a range, per program and cabin. 1-5 API calls.
+7. find_itineraries: filter itineraries by local departure/arrival window, stops, and seat count,
+   then rank by mileage, duration, or departure time. 1-3 API calls.
+8. compare_programs: group the same physical flight (same flight numbers and date) across mileage
+   programs to expose price differences. 1-3 API calls.
+9. value_award: cents-per-mile valuation of candidate awards against a cash price. No API calls.
 
-4. get_trips: Retrieve flight-level details for an availability result
-   - Requires an Availability object ID returned by a cached search
+Typical flow: price_calendar to choose a date -> find_itineraries or compare_programs to choose a
+flight -> get_trips for segment detail -> value_award to check the redemption against cash.
 
-5. live_search: Run a live search for an exact route and date
-   - Requires origin, destination, departure date, and mileage program source
-   - Can take longer than cached searches and consumes a partner API call
+Departure and arrival times from this API carry a Z suffix but are LOCAL airport times. Do not
+convert them to another time zone.
 
 Note: All operations require a valid SEATS_API_KEY environment variable.
 You should only use the tools provided by this server for flight searches.
 
 Cabin classes available: economy, premium, business, first
-Date format required: YYYY-MM-DD
+Date format required: YYYY-MM-DD; times use HH:MM 24-hour local
 Sources supported: eurobonus, virginatlantic, aeromexico, american, delta, etihad, united, emirates, aeroplan, alaska, velocity, qantas, connectmiles, azul, smiles, flyingblue, jetblue, qatar, turkish, singapore, ethiopian, saudia, finnair, lufthansa, frontier, and spirit.`,
     }
   );
@@ -108,6 +128,50 @@ Sources supported: eurobonus, virginatlantic, aeromexico, american, delta, etiha
       annotations: readOnlyToolAnnotations,
     },
     liveSearchTool
+  );
+
+  server.registerTool(
+    'price_calendar',
+    {
+      description:
+        'Compare the cheapest award mileage per date across a date range, mileage program, and cabin. Uses 1-5 Seats.aero API calls (one per page).',
+      inputSchema: PriceCalendarSchema,
+      annotations: readOnlyToolAnnotations,
+    },
+    priceCalendarTool
+  );
+
+  server.registerTool(
+    'find_itineraries',
+    {
+      description:
+        'Find and rank award itineraries by local departure/arrival time window, stops, duration, and minimum seats. Uses 1-3 Seats.aero API calls.',
+      inputSchema: FindItinerariesSchema,
+      annotations: readOnlyToolAnnotations,
+    },
+    findItinerariesTool
+  );
+
+  server.registerTool(
+    'compare_programs',
+    {
+      description:
+        'Group the same physical flight across mileage programs to expose price differences for identical metal. Uses 1-3 Seats.aero API calls.',
+      inputSchema: CompareProgramsSchema,
+      annotations: readOnlyToolAnnotations,
+    },
+    compareProgramsTool
+  );
+
+  server.registerTool(
+    'value_award',
+    {
+      description:
+        'Value candidate awards in cents per mile against a cash price. Pure calculation — makes no Seats.aero API calls.',
+      inputSchema: ValueAwardSchema,
+      annotations: pureToolAnnotations,
+    },
+    valueAwardTool
   );
 
   return server;

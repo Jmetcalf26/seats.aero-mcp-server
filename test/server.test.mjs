@@ -20,11 +20,15 @@ test('server advertises all current Seats.aero tools with JSON schemas', async (
     const tools = new Map(response.tools.map((tool) => [tool.name, tool]));
 
     assert.deepEqual([...tools.keys()].sort(), [
+      'compare_programs',
+      'find_itineraries',
       'get_bulk_avail',
       'get_flights',
       'get_routes',
       'get_trips',
       'live_search',
+      'price_calendar',
+      'value_award',
     ]);
     assert.equal(
       tools.get('get_flights').inputSchema.properties.cabins.type,
@@ -38,6 +42,27 @@ test('server advertises all current Seats.aero tools with JSON schemas', async (
     assert.deepEqual(
       tools.get('live_search').inputSchema.required.sort(),
       ['departureDate', 'destinationAirport', 'originAirport', 'source']
+    );
+
+    // Every search tool advertises the compact-output escape hatch.
+    assert.equal(
+      tools.get('get_flights').inputSchema.properties.raw.type,
+      'boolean'
+    );
+    assert.equal(
+      tools.get('get_trips').inputSchema.properties.maxRows.type,
+      'integer'
+    );
+
+    // value_award is a local calculator, so it touches no outside system.
+    assert.equal(tools.get('value_award').annotations.openWorldHint, false);
+    assert.equal(
+      tools.get('value_award').inputSchema.properties.raw,
+      undefined
+    );
+    assert.deepEqual(
+      tools.get('find_itineraries').inputSchema.required.sort(),
+      ['cabin', 'destinationAirport', 'originAirport', 'startDate']
     );
   } finally {
     await client.close();
