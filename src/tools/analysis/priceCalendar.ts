@@ -1,4 +1,9 @@
 import type { z } from 'zod';
+import {
+  buildPriceCalendar,
+  cellFor,
+  type PriceCalendarDay,
+} from '../../core/priceCalendar.js';
 import { PriceCalendarSchema } from '../../schema.js';
 import {
   compactResult,
@@ -8,11 +13,8 @@ import {
 } from '../format.js';
 import { errorResult, rawResult } from '../seatsApi.js';
 import {
-  cabinAvailable,
   cabinLetterFor,
-  cabinMiles,
   CABIN_LETTER_NAMES,
-  CABIN_LETTER_ORDER,
   type CabinLetter,
 } from '../seatsTypes.js';
 import { collectAvailability, scanNote } from './collect.js';
@@ -21,23 +23,6 @@ type PriceCalendarParams = z.infer<typeof PriceCalendarSchema>;
 
 /** Programs shown as their own columns; the rest are summarised in a footer note. */
 const MAX_PROGRAM_COLUMNS = 6;
-
-interface CalendarRow {
-  readonly date: string;
-  /** `${source}|${cabin}` -> cheapest miles. */
-  readonly cells: Map<string, number>;
-}
-
-function median(values: number[]): number | undefined {
-  if (values.length === 0) {
-    return undefined;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0
-    ? Math.round(((sorted[middle - 1] as number) + (sorted[middle] as number)) / 2)
-    : (sorted[middle] as number);
-}
 
 export async function priceCalendarTool(params: PriceCalendarParams) {
   const {
@@ -80,70 +65,18 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
       return rawResult('Price calendar source records', collected.items, rawMaxChars);
     }
 
-    const byDate = new Map<string, CalendarRow>();
-    const programCoverage = new Map<string, number>();
-    const cheapest = new Map<CabinLetter, { date: string; miles: number; source: string }>();
-    const perCabinValues = new Map<CabinLetter, number[]>();
+    const calendar = buildPriceCalendar(collected.items, { cabins: wanted });
 
-    for (const record of collected.items) {
-      const date = record.Date;
-      const source = record.Source;
-      if (!date || !source) {
-        continue;
-      }
-
-      let row = byDate.get(date);
-      if (!row) {
-        row = { date, cells: new Map() };
-        byDate.set(date, row);
-      }
-
-      let contributed = false;
-
-      for (const cabin of wanted) {
-        if (!cabinAvailable(record, cabin)) {
-          continue;
-        }
-        const miles = cabinMiles(record, cabin);
-        if (miles === undefined) {
-          continue;
-        }
-
-        contributed = true;
-        const key = `${source}|${cabin}`;
-        const existing = row.cells.get(key);
-        if (existing === undefined || miles < existing) {
-          row.cells.set(key, miles);
-        }
-
-        perCabinValues.set(cabin, [...(perCabinValues.get(cabin) ?? []), miles]);
-
-        const best = cheapest.get(cabin);
-        if (!best || miles < best.miles) {
-          cheapest.set(cabin, { date, miles, source });
-        }
-      }
-
-      if (contributed) {
-        programCoverage.set(source, (programCoverage.get(source) ?? 0) + 1);
-      }
-    }
-
-    const rankedPrograms = [...programCoverage.entries()].sort(
-      (a, b) => b[1] - a[1]
-    );
-    const shownPrograms = rankedPrograms
+    const shownPrograms = calendar.programs
       .slice(0, MAX_PROGRAM_COLUMNS)
-      .map(([source]) => source);
-    const omittedPrograms = rankedPrograms
+      .map((program) => program.source);
+    const omittedPrograms = calendar.programs
       .slice(MAX_PROGRAM_COLUMNS)
-      .map(([source]) => source);
+      .map((program) => program.source);
 
-    const rows = [...byDate.values()]
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(0, maxRows);
+    const rows = calendar.days.slice(0, maxRows);
 
-    const columns: Column<CalendarRow>[] = [
+    const columns: Column<PriceCalendarDay>[] = [
       { header: 'DATE', value: (row) => row.date },
     ];
 
@@ -151,18 +84,10 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
       columns.push({
         header: `BEST ${cabin}`,
         value: (row) => {
-          let bestMiles: number | undefined;
-          let bestSource = '';
-          for (const source of programCoverage.keys()) {
-            const miles = row.cells.get(`${source}|${cabin}`);
-            if (miles !== undefined && (bestMiles === undefined || miles < bestMiles)) {
-              bestMiles = miles;
-              bestSource = source;
-            }
-          }
-          return bestMiles === undefined
+          const best = row.best[cabin];
+          return best === undefined
             ? '-'
-            : `${formatMiles(bestMiles)} ${bestSource}`;
+            : `${formatMiles(best.miles)} ${best.source}`;
         },
       });
     }
@@ -172,14 +97,14 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
         header: `${source} ${wanted.join('/')}`,
         value: (row) =>
           wanted
-            .map((cabin) => formatMiles(row.cells.get(`${source}|${cabin}`)))
+            .map((cabin) => formatMiles(cellFor(row, source, cabin)?.miles))
             .join('/'),
       });
     }
 
     const cheapestNotes = wanted
       .map((cabin) => {
-        const best = cheapest.get(cabin);
+        const best = calendar.cheapest[cabin];
         return best
           ? `${CABIN_LETTER_NAMES[cabin]} ${formatMiles(best.miles)} on ${best.date} (${best.source})`
           : undefined;
@@ -189,7 +114,7 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
 
     const medianNotes = wanted
       .map((cabin) => {
-        const value = median(perCabinValues.get(cabin) ?? []);
+        const value = calendar.median[cabin];
         return value === undefined
           ? undefined
           : `${CABIN_LETTER_NAMES[cabin]} ${formatMiles(value)}`;
@@ -205,7 +130,7 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
       label: `Price calendar: ${originAirport} -> ${destinationAirport}, ${startDate}..${endDate}, cabins ${cabins}`,
       body: renderTable(rows, columns),
       shown: rows.length,
-      total: byDate.size,
+      total: calendar.days.length,
       unit: 'dates',
       headerNotes: [
         scanNote(collected, 'availability records'),

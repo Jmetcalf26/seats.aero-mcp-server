@@ -1,9 +1,15 @@
 {
   "name": "seats-mcp",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "MCP server for the Seats.aero partner API",
   "main": "build/index.js",
   "type": "module",
+  "//exports": "The root module calls serveStdio() at load time and spawns an MCP server. Non-MCP consumers must import ./core instead.",
+  "exports": {
+    ".": "./build/index.js",
+    "./core": "./build/core/index.js",
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=20"
   },

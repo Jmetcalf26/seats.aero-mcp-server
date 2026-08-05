@@ -1,24 +1,10 @@
 import type { z } from 'zod';
+import { valueAwards, type ValuedAward } from '../../core/valueAward.js';
 import { ValueAwardSchema } from '../../schema.js';
-import {
-  compactResult,
-  formatMiles,
-  renderTable,
-  type Column,
-} from '../format.js';
+import { compactResult, renderTable, type Column } from '../format.js';
 import { errorResult } from '../seatsApi.js';
 
 type ValueAwardParams = z.infer<typeof ValueAwardSchema>;
-
-interface ValuedAward {
-  readonly label: string;
-  readonly miles: number;
-  readonly taxes: number;
-  readonly taxesLabel: string;
-  readonly cashAvoided: number;
-  readonly cpm: number;
-  readonly currencyMismatch: boolean;
-}
 
 const money = (amount: number, currency: string) =>
   `${currency} ${amount.toLocaleString('en-US', {
@@ -38,47 +24,11 @@ export async function valueAwardTool(params: ValueAwardParams) {
       cashCurrency = 'USD',
       passengers = 1,
       targetCpm,
-      awards,
     } = params;
 
-    const toTotal = (amount: number, basis: 'per_passenger' | 'total') =>
-      basis === 'total' ? amount : amount * passengers;
-
-    const cashTotal = toTotal(cashPrice, cashPriceBasis);
-
-    const valued: ValuedAward[] = awards.map((award, index) => {
-      const milesTotal = toTotal(award.miles, award.milesBasis ?? 'per_passenger');
-      const taxesTotal = toTotal(
-        award.taxes ?? 0,
-        award.taxesBasis ?? 'per_passenger'
-      );
-      const currency = award.taxesCurrency ?? cashCurrency;
-      const currencyMismatch =
-        currency.toUpperCase() !== cashCurrency.toUpperCase() && taxesTotal > 0;
-
-      // Subtracting taxes denominated in another currency would be arithmetic
-      // nonsense, so those are excluded and the row is flagged instead.
-      const cashAvoided = currencyMismatch ? cashTotal : cashTotal - taxesTotal;
-
-      return {
-        label:
-          award.label ??
-          [award.source, `${formatMiles(award.miles)} miles`]
-            .filter(Boolean)
-            .join(' ') ??
-          `award ${index + 1}`,
-        miles: milesTotal,
-        taxes: taxesTotal,
-        taxesLabel: taxesTotal > 0 ? money(taxesTotal, currency) : '-',
-        cashAvoided,
-        cpm: (cashAvoided * 100) / milesTotal,
-        currencyMismatch,
-      };
-    });
-
-    const ranked = [...valued].sort((a, b) => b.cpm - a.cpm);
-    const best = ranked[0];
-    const anyMismatch = ranked.some((award) => award.currencyMismatch);
+    const valuation = valueAwards(params);
+    const ranked = valuation.awards;
+    const best = valuation.best;
 
     const columns: Column<ValuedAward>[] = [
       {
@@ -90,7 +40,11 @@ export async function valueAwardTool(params: ValueAwardParams) {
         align: 'right',
         value: (row) => row.miles.toLocaleString('en-US'),
       },
-      { header: 'TAXES', align: 'right', value: (row) => row.taxesLabel },
+      {
+        header: 'TAXES',
+        align: 'right',
+        value: (row) => (row.taxes > 0 ? money(row.taxes, row.taxesCurrency) : '-'),
+      },
       {
         header: 'CASH AVOIDED',
         align: 'right',
@@ -108,7 +62,7 @@ export async function valueAwardTool(params: ValueAwardParams) {
         header: 'VS TARGET',
         align: 'right',
         value: (row) => {
-          const delta = row.cpm - targetCpm;
+          const delta = row.vsTarget ?? row.cpm - targetCpm;
           return `${delta >= 0 ? '+' : ''}${delta.toFixed(2)}c`;
         },
       });
@@ -126,7 +80,7 @@ export async function valueAwardTool(params: ValueAwardParams) {
       label: `Award value vs ${money(cashPrice, cashCurrency)} ${
         cashPriceBasis === 'total' ? 'total' : 'per passenger'
       } x ${passengers} passenger${passengers === 1 ? '' : 's'} = ${money(
-        cashTotal,
+        valuation.cashTotal,
         cashCurrency
       )} total cash`,
       body: renderTable(ranked, columns),
@@ -139,7 +93,7 @@ export async function valueAwardTool(params: ValueAwardParams) {
       footerNotes: [
         verdict,
         'Formula: (total cash price - total award taxes) x 100 / total miles.',
-        anyMismatch
+        valuation.anyCurrencyMismatch
           ? '(*) Taxes are in a different currency from the cash price. No exchange rate is applied, so those taxes are excluded and the row overstates CPM. Re-run with matching currencies for an exact figure.'
           : undefined,
       ],

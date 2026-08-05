@@ -38,7 +38,7 @@ function createServer() {
   const server = new McpServer(
     {
       name: 'seats-mcp',
-      version: '1.2.0',
+      version: '1.3.0',
     },
     {
       instructions: `This server provides tools to search for award flight availability through seats.aero.

@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-08-05
+
+### Added
+
+- Added `src/core/`, a structured API free of MCP and of text rendering, so
+  non-MCP consumers can reuse the award logic. Each analysis tool is now a pure
+  function plus a thin async orchestrator, with the tool reduced to
+  orchestrator + renderer:
+  `buildPriceCalendar`/`fetchPriceCalendar`, `filterItineraries`/`searchItineraries`,
+  `compareProgramOffers`/`fetchProgramComparison`, and `valueAwards`.
+- Added an `exports` map. The package root calls `serveStdio()` at load time and
+  spawns an MCP server, so non-MCP consumers must import `seats-mcp/core`.
+- Added `awardFromTrip`, the single supported conversion from a `CollectedTrip`
+  to a `valueAwards` input. Seats.aero reports taxes in minor units while
+  `valueAwards` works in major units, so passing `CollectedTrip.taxes` straight
+  through overstated taxes 100x. That conversion now lives in exactly one place.
+- Added `test/core.test.mjs` — 17 tests over the pure functions with no `fetch`
+  mocking at all.
+
+### Changed
+
+- Price calendar days now expose cells as an array rather than a `Map`. A `Map`
+  serialises to `{}`, and this structure crosses a JSON boundary.
+
 ## [1.2.0] - 2026-08-05
 
 **Breaking for consumers of tool output:** all five existing tools now return a

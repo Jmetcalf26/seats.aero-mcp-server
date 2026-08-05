@@ -1,11 +1,11 @@
 import type { z } from 'zod';
+import { filterItineraries } from '../../core/itineraries.js';
 import { FindItinerariesSchema } from '../../schema.js';
 import {
   compactResult,
   formatDuration,
   formatMiles,
   formatMoney,
-  inTimeWindow,
   renderTable,
   type Column,
 } from '../format.js';
@@ -57,62 +57,19 @@ export async function findItinerariesTool(params: FindItinerariesParams) {
       return rawResult('Itinerary source trips', collected.items, rawMaxChars);
     }
 
-    const matches = collected.items.filter((trip) => {
-      if (trip.cabin !== cabinLetter) {
-        return false;
-      }
-      // Some programs (American among them) report 0 rather than publishing a
-      // seat count. Treat 0 as "not reported" so minSeats does not silently
-      // discard every result from those programs.
-      if (trip.seats > 0 && trip.seats < minSeats) {
-        return false;
-      }
-      if (maxStops !== undefined && trip.stops > maxStops) {
-        return false;
-      }
-      if (
-        maxDurationMinutes !== undefined &&
-        trip.durationMinutes !== undefined &&
-        trip.durationMinutes > maxDurationMinutes
-      ) {
-        return false;
-      }
-      if (departAfter || departBefore) {
-        if (
-          trip.departMinutes === undefined ||
-          !inTimeWindow(trip.departMinutes, departAfter, departBefore)
-        ) {
-          return false;
-        }
-      }
-      if (arriveAfter || arriveBefore) {
-        if (
-          trip.arriveMinutes === undefined ||
-          !inTimeWindow(trip.arriveMinutes, arriveAfter, arriveBefore)
-        ) {
-          return false;
-        }
-      }
-      return true;
+    const { matches } = filterItineraries(collected.items, {
+      cabin: cabinLetter as NonNullable<typeof cabinLetter>,
+      departAfter,
+      departBefore,
+      arriveAfter,
+      arriveBefore,
+      maxStops,
+      minSeats,
+      maxDurationMinutes,
+      sortBy,
     });
 
-    const sorted = [...matches].sort((a, b) => {
-      if (sortBy === 'duration') {
-        return (
-          (a.durationMinutes ?? Number.POSITIVE_INFINITY) -
-          (b.durationMinutes ?? Number.POSITIVE_INFINITY)
-        );
-      }
-      if (sortBy === 'departure') {
-        return (
-          (a.departMinutes ?? Number.POSITIVE_INFINITY) -
-          (b.departMinutes ?? Number.POSITIVE_INFINITY)
-        );
-      }
-      return a.miles - b.miles;
-    });
-
-    const rows = sorted.slice(0, maxRows);
+    const rows = matches.slice(0, maxRows);
 
     const columns: Column<CollectedTrip>[] = [
       { header: '#', align: 'right', value: (_row, index) => String(index + 1) },
