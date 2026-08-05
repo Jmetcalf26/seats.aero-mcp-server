@@ -5,6 +5,9 @@
     "moduleResolution": "nodenext",
     "outDir": "./build",
     "rootDir": "./src",
+    // Consumers of the ./core subpath need types alongside the emitted JS.
+    "declaration": true,
+    "declarationMap": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "strict": true,

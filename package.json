@@ -6,10 +6,17 @@
   "type": "module",
   "//exports": "The root module calls serveStdio() at load time and spawns an MCP server. Non-MCP consumers must import ./core instead.",
   "exports": {
-    ".": "./build/index.js",
-    "./core": "./build/core/index.js",
+    ".": {
+      "types": "./build/index.d.ts",
+      "default": "./build/index.js"
+    },
+    "./core": {
+      "types": "./build/core/index.d.ts",
+      "default": "./build/core/index.js"
+    },
     "./package.json": "./package.json"
   },
+  "types": "./build/index.d.ts",
   "engines": {
     "node": ">=20"
   },
