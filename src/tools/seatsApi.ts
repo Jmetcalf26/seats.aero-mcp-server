@@ -1,3 +1,11 @@
+import {
+  ERROR_BODY_MAX_CHARS,
+  ERROR_MESSAGE_MAX_CHARS,
+  RAW_MAX_CHARS,
+  truncateText,
+  type ToolResult,
+} from './format.js';
+
 type QueryValue = string | number | boolean | undefined;
 
 interface SeatsApiRequest {
@@ -6,10 +14,7 @@ interface SeatsApiRequest {
   body?: Record<string, unknown>;
 }
 
-export type ToolResult = {
-  content: Array<{ type: 'text'; text: string }>;
-  isError?: boolean;
-};
+export type { ToolResult } from './format.js';
 
 const API_BASE_URL = 'https://seats.aero/partnerapi/';
 
@@ -43,7 +48,12 @@ export async function requestSeatsApi(
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
-    throw new Error(`Seats.aero API (${response.status}): ${errorText}`);
+    throw new Error(
+      `Seats.aero API (${response.status}): ${truncateText(
+        errorText,
+        ERROR_BODY_MAX_CHARS
+      )}`
+    );
   }
 
   return await response.json();
@@ -60,14 +70,31 @@ export function successResult(label: string, data: unknown): ToolResult {
   };
 }
 
+/**
+ * The `raw: true` escape hatch. Still bounded — an unbounded raw response is
+ * what overflowed the context window in the first place. Pass `maxChars: 0`
+ * to opt out of the cap entirely.
+ */
+export function rawResult(
+  label: string,
+  data: unknown,
+  maxChars: number = RAW_MAX_CHARS
+): ToolResult {
+  const [entry] = successResult(label, data).content;
+
+  return {
+    content: [{ type: 'text', text: truncateText(entry?.text ?? '', maxChars) }],
+  };
+}
+
 export function errorResult(action: string, error: unknown): ToolResult {
+  const message = error instanceof Error ? error.message : 'Unknown error';
+
   return {
     content: [
       {
         type: 'text',
-        text: `Error ${action}: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }`,
+        text: truncateText(`Error ${action}: ${message}`, ERROR_MESSAGE_MAX_CHARS),
       },
     ],
     isError: true,

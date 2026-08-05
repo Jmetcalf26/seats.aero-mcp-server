@@ -1,10 +1,8 @@
 import type { z } from 'zod';
 import { GetFlightsSchema } from '../../schema.js';
-import {
-  errorResult,
-  requestSeatsApi,
-  successResult,
-} from '../seatsApi.js';
+import { DEFAULT_MAX_ROWS } from '../format.js';
+import { renderAvailabilitySearch } from '../render.js';
+import { errorResult, rawResult, requestSeatsApi } from '../seatsApi.js';
 
 type GetFlightsParams = z.infer<typeof GetFlightsSchema>;
 
@@ -12,7 +10,7 @@ export async function getFlightsTool(args: GetFlightsParams) {
   const {
     originAirport,
     destinationAirport,
-    take = 500,
+    take = 100,
     include_trips = false,
     only_direct_flights = false,
     carriers,
@@ -27,6 +25,9 @@ export async function getFlightsTool(args: GetFlightsParams) {
     sources,
     include_filtered,
     minify_trips,
+    raw = false,
+    maxRows = DEFAULT_MAX_ROWS,
+    rawMaxChars,
   } = args;
 
   try {
@@ -50,7 +51,21 @@ export async function getFlightsTool(args: GetFlightsParams) {
       },
     });
 
-    return successResult('Flights', flights);
+    if (raw) {
+      return rawResult('Flights', flights, rawMaxChars);
+    }
+
+    const dateRange = [startDate ?? departureDate, endDate ?? departureDate]
+      .filter(Boolean)
+      .join('..');
+
+    return renderAvailabilitySearch(flights, {
+      label: `Cached award search: ${originAirport} -> ${destinationAirport}${
+        dateRange ? `, ${dateRange}` : ''
+      }`,
+      toolName: 'get_flights',
+      maxRows,
+    });
   } catch (error) {
     return errorResult('searching flights', error);
   }
