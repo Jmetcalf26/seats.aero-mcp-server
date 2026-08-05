@@ -5,6 +5,57 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-08-05
+
+**Breaking for consumers of tool output:** all five existing tools now return a
+compact table by default instead of the full Seats.aero JSON. Pass `raw: true`
+to restore the previous payload.
+
+### Added
+
+- Added `price_calendar` for the cheapest award mileage per date across a date
+  range, broken out by mileage program and cabin.
+- Added `find_itineraries` for filtering itineraries by local departure and
+  arrival window, stops, duration, and minimum seats, ranked by mileage,
+  duration, or departure time.
+- Added `compare_programs` for grouping the same physical flight across mileage
+  programs to expose price differences for identical metal.
+- Added `value_award` for cents-per-mile valuation of candidate awards against a
+  cash price. It makes no API calls and is annotated `openWorldHint: false`.
+- Added `raw`, `maxRows`, and `rawMaxChars` output controls to every search tool.
+- Added a projection layer: `format.ts` for generic table and value formatting,
+  `seatsTypes.ts` for upstream shapes and tolerant field accessors, and
+  `render.ts` for domain projections.
+- Added `analysis/collect.ts`, which pages the cached-search endpoint,
+  deduplicates records on `ID`, and reports the API calls each tool consumed.
+- Added `test/format.test.mjs` and `test/analysis.test.mjs`, including a case
+  that re-runs timestamp parsing under non-UTC timezones.
+
+### Changed
+
+- Changed default output for `get_flights`, `get_bulk_avail`, `get_routes`,
+  `get_trips`, and `live_search` to a compact table. Raw payloads regularly
+  exceeded 190,000 characters and overflowed model context windows.
+- Changed the cached-search and bulk-availability `take` default from 500 to 100.
+- Truncated upstream error bodies to 500 characters and tool error messages to
+  2,000, so an HTML error page can no longer flood a response.
+- Bounded the `raw` escape hatch at 60,000 characters by default.
+- Rewrote the server `instructions` to document the compact-output contract, the
+  per-tool API quota cost, the recommended tool flow, and the fact that
+  Seats.aero timestamps are local airport times despite their `Z` suffix.
+- Moved `ToolResult` into `format.ts`, re-exported from `seatsApi.ts`.
+
+### Fixed
+
+- Fixed trip rendering for itineraries whose timestamps appear only on segments
+  rather than at trip level; departure and arrival now fall back to the first
+  and last segment.
+- Fixed `minSeats` discarding every result from programs that do not publish
+  seat counts. Seats.aero reports `0` for those (American among them), which the
+  filter read as zero availability, so a default `minSeats` of 1 silently hid
+  all American fares. Zero is now treated as "not reported", rendered `?`, and
+  exempt from the filter.
+
 ## [1.1.0] - 2026-08-03
 
 ### Added
