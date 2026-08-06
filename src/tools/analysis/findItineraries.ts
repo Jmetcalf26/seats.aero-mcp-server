@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { routeOf } from '../../core/airports.js';
 import { filterItineraries } from '../../core/itineraries.js';
 import { FindItinerariesSchema } from '../../schema.js';
 import {
@@ -74,6 +75,10 @@ export async function findItinerariesTool(params: FindItinerariesParams) {
     const columns: Column<CollectedTrip>[] = [
       { header: '#', align: 'right', value: (_row, index) => String(index + 1) },
       { header: 'DATE', value: (row) => row.date || '-' },
+      // Load-bearing when destinationAirport is a list: without it every row
+      // is unattributable and the only route text on screen is the query
+      // header, which names every destination at once.
+      { header: 'ROUTE', value: (row) => routeOf(row) },
       { header: 'DEPART', value: (row) => row.departTime ?? '-' },
       {
         header: 'ARRIVE',

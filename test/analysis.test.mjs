@@ -468,3 +468,107 @@ test('value award flags currency mismatches instead of converting them', async (
   // Matching currency is subtracted normally: (1000 - 5.60) * 100 / 88000 = 1.13c
   assert.match(text, /1\.13c/);
 });
+
+test('find itineraries attributes every row to its own route, not to the query', async () => {
+  // The regression test for the fabrication incident: a multi-destination
+  // search rendered rows with no route, so the only route text on screen was
+  // the query header naming every destination at once. A reader could not tell
+  // which city a row belonged to, and filled the gap by inventing one.
+  process.env.SEATS_API_KEY = 'test-key';
+
+  globalThis.fetch = async () =>
+    mockJsonResponse({
+      data: [
+        availability({
+          ID: 'm1',
+          Route: { OriginAirport: 'DCA', DestinationAirport: 'MCO' },
+          Date: '2026-11-06',
+          YAvailable: true,
+          YMileageCostRaw: 8500,
+          YRemainingSeats: 4,
+          Source: 'american',
+          AvailabilityTrips: [
+            inlineTrip({
+              ID: 't1',
+              OriginAirport: 'DCA',
+              DestinationAirport: 'MCO',
+              Cabin: 'economy',
+              MileageCost: 8500,
+              RemainingSeats: 4,
+              Stops: 0,
+              FlightNumbers: 'AA100',
+              TotalDuration: 145,
+              DepartsAt: '2026-11-06T08:00:00Z',
+              ArrivesAt: '2026-11-06T10:25:00Z',
+              Source: 'american',
+            }),
+          ],
+        }),
+        availability({
+          ID: 'm2',
+          Route: { OriginAirport: 'DCA', DestinationAirport: 'MIA' },
+          Date: '2026-11-06',
+          YAvailable: true,
+          YMileageCostRaw: 9500,
+          YRemainingSeats: 2,
+          Source: 'american',
+          AvailabilityTrips: [
+            inlineTrip({
+              ID: 't2',
+              OriginAirport: 'DCA',
+              DestinationAirport: 'MIA',
+              Cabin: 'economy',
+              MileageCost: 9500,
+              RemainingSeats: 2,
+              Stops: 0,
+              FlightNumbers: 'AA200',
+              TotalDuration: 175,
+              DepartsAt: '2026-11-06T09:00:00Z',
+              ArrivesAt: '2026-11-06T11:55:00Z',
+              Source: 'american',
+            }),
+          ],
+        }),
+        // An endpoint upstream could not supply. It must never be silently
+        // attributed to whichever destination happens to be nearby.
+        availability({
+          ID: 'm3',
+          Route: undefined,
+          Date: '2026-11-06',
+          YAvailable: true,
+          YMileageCostRaw: 7000,
+          Source: 'alaska',
+          AvailabilityTrips: [
+            inlineTrip({
+              ID: 't3',
+              OriginAirport: undefined,
+              DestinationAirport: undefined,
+              Cabin: 'economy',
+              MileageCost: 7000,
+              RemainingSeats: 5,
+              Stops: 0,
+              FlightNumbers: 'AS300',
+              TotalDuration: 150,
+              Source: 'alaska',
+            }),
+          ],
+        }),
+      ],
+      hasMore: false,
+    });
+
+  const result = await findItinerariesTool({
+    originAirport: 'DCA',
+    destinationAirport: 'MCO,MIA',
+    startDate: '2026-11-06',
+    cabin: 'economy',
+  });
+  const text = result.content[0].text;
+
+  assert.match(text, /ROUTE/);
+  assert.match(text, /DCA-MCO/);
+  assert.match(text, /DCA-MIA/);
+  // Unresolvable endpoints are shown as unknown rather than left blank, which
+  // is what a reader silently fills in from the header.
+  assert.match(text, /\?\?\?-\?\?\?/);
+});

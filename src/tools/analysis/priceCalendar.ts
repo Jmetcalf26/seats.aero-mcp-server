@@ -4,6 +4,7 @@ import {
   cellFor,
   type PriceCalendarDay,
 } from '../../core/priceCalendar.js';
+import { routeOf } from '../../core/airports.js';
 import { PriceCalendarSchema } from '../../schema.js';
 import {
   compactResult,
@@ -76,9 +77,18 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
 
     const rows = calendar.days.slice(0, maxRows);
 
-    const columns: Column<PriceCalendarDay>[] = [
-      { header: 'DATE', value: (row) => row.date },
-    ];
+    // With more than one route in the collection the calendar emits a row per
+    // (route, date). Without this column those rows are indistinguishable and
+    // the cheapest figure reads as belonging to whichever route the reader
+    // assumes from the header.
+    const multiRoute = calendar.routes.length > 1;
+
+    const columns: Column<PriceCalendarDay>[] = multiRoute
+      ? [
+          { header: 'ROUTE', value: (row) => row.route ?? '-' },
+          { header: 'DATE', value: (row) => row.date },
+        ]
+      : [{ header: 'DATE', value: (row) => row.date }];
 
     for (const cabin of wanted) {
       columns.push({
@@ -105,9 +115,13 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
     const cheapestNotes = wanted
       .map((cabin) => {
         const best = calendar.cheapest[cabin];
-        return best
-          ? `${CABIN_LETTER_NAMES[cabin]} ${formatMiles(best.miles)} on ${best.date} (${best.source})`
-          : undefined;
+        if (!best) {
+          return undefined;
+        }
+        const where = multiRoute
+          ? ` ${routeOf({ origin: best.origin, destination: best.destination })}`
+          : '';
+        return `${CABIN_LETTER_NAMES[cabin]} ${formatMiles(best.miles)} on ${best.date}${where} (${best.source})`;
       })
       .filter(Boolean)
       .join('; ');
@@ -139,6 +153,9 @@ export async function priceCalendarTool(params: PriceCalendarParams) {
       footerNotes: [
         cheapestNotes ? `Cheapest: ${cheapestNotes}.` : undefined,
         medianNotes ? `Median across the range: ${medianNotes}.` : undefined,
+        multiRoute
+          ? `This collection spans ${calendar.routes.length} routes (${calendar.routes.join(', ')}), so each row is one route on one date and no median is reported — a median across routes is not a number about anything.`
+          : undefined,
         omittedPrograms.length > 0
           ? `${omittedPrograms.length} further program(s) had availability but are omitted from the columns: ${omittedPrograms.join(', ')}.`
           : undefined,

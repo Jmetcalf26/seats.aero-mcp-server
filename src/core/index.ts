@@ -7,6 +7,13 @@
  */
 
 export {
+  normalizeAirport,
+  normalizeAirports,
+  routeOf,
+  UNKNOWN_AIRPORT,
+} from './airports.js';
+
+export {
   buildPriceCalendar,
   cellFor,
   fetchPriceCalendar,
