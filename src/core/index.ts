@@ -14,6 +14,33 @@ export {
 } from './airports.js';
 
 export {
+  buildDestinationBoard,
+  fetchDestinationBoard,
+  resolveDestinations,
+  DISCOVERY_NO_FLIGHT_DETAIL_NOTE,
+  MIXED_PROGRAM_TOTAL_NOTE,
+  UNPUBLISHED_SEATS_NOTE,
+  type CurrencyAmount,
+  type DestinationBoard,
+  type DestinationBoardInput,
+  type DestinationRow,
+  type DestinationSearch,
+  type LegQuote,
+  type LegRecords,
+  type ResolvedDestinations,
+  type UnexpectedRoute,
+} from './destinations.js';
+
+export {
+  describeDestinationSets,
+  destinationSet,
+  DESTINATION_SETS,
+  DESTINATION_SET_NAMES,
+  type DestinationSet,
+  type DestinationSetName,
+} from './destinationSets.js';
+
+export {
   buildPriceCalendar,
   cellFor,
   fetchPriceCalendar,

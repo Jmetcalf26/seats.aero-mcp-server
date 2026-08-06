@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
 import { compareProgramsTool } from '../build/tools/analysis/comparePrograms.js';
+import { exploreDestinationsTool } from '../build/tools/analysis/exploreDestinations.js';
 import { findItinerariesTool } from '../build/tools/analysis/findItineraries.js';
 import { priceCalendarTool } from '../build/tools/analysis/priceCalendar.js';
 import { valueAwardTool } from '../build/tools/analysis/valueAward.js';
@@ -571,4 +572,119 @@ test('find itineraries attributes every row to its own route, not to the query',
   // Unresolvable endpoints are shown as unknown rather than left blank, which
   // is what a reader silently fills in from the header.
   assert.match(text, /\?\?\?-\?\?\?/);
+});
+
+test('explore destinations searches both directions with the orientation swapped', async () => {
+  process.env.SEATS_API_KEY = 'test-key';
+  const requests = [];
+
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    requests.push(url);
+
+    // Outbound leg.
+    if (requests.length === 1) {
+      return mockJsonResponse({
+        data: [
+          availability({
+            ID: 'o1',
+            Route: { OriginAirport: 'DCA', DestinationAirport: 'MCO' },
+            Date: '2026-11-06',
+            YAvailable: true,
+            YMileageCostRaw: 8500,
+            YDirectMileageCostRaw: 8500,
+            YDirect: true,
+            YRemainingSeats: 4,
+            YTotalTaxes: 560,
+            Source: 'american',
+          }),
+        ],
+        hasMore: false,
+      });
+    }
+
+    // Return leg.
+    return mockJsonResponse({
+      data: [
+        availability({
+          ID: 'i1',
+          Route: { OriginAirport: 'MCO', DestinationAirport: 'DCA' },
+          Date: '2026-11-08',
+          YAvailable: true,
+          YMileageCostRaw: 9500,
+          YRemainingSeats: 2,
+          YTotalTaxes: 560,
+          Source: 'american',
+        }),
+      ],
+      hasMore: false,
+    });
+  };
+
+  const result = await exploreDestinationsTool({
+    originAirport: 'DCA',
+    destinations: 'MCO,MIA',
+    outboundDate: '2026-11-06',
+    returnDate: '2026-11-08',
+    cabin: 'economy',
+  });
+  const text = result.content[0].text;
+
+  // A round trip costs exactly two calls, whatever the date range.
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].searchParams.get('origin_airport'), 'DCA');
+  assert.equal(requests[0].searchParams.get('destination_airport'), 'MCO,MIA');
+  assert.equal(requests[0].searchParams.get('start_date'), '2026-11-06');
+  // Orientation swapped, and the return has its own date.
+  assert.equal(requests[1].searchParams.get('origin_airport'), 'MCO,MIA');
+  assert.equal(requests[1].searchParams.get('destination_airport'), 'DCA');
+  assert.equal(requests[1].searchParams.get('start_date'), '2026-11-08');
+  // Availability level, deliberately: the result then physically contains no
+  // flight numbers and no times, so there is nothing to copy into a fake one.
+  assert.equal(requests[0].searchParams.get('include_trips'), 'false');
+
+  assert.match(text, /DEST/);
+  assert.match(text, /MCO/);
+  // 8,500 out + 9,500 back, both American, so mixed and same-program agree.
+  assert.match(text, /18\.0k/);
+  // The guardrail that makes fabrication hard: nothing here to copy.
+  assert.doesNotMatch(text, /FLIGHTS/);
+  assert.match(text, /NO flight numbers/);
+  // MIA had no space and the scan finished, so it is a real negative.
+  assert.match(text, /real negative: MIA/);
+  assert.match(text, /not the cheapest destination from DCA overall/);
+});
+
+test('explore destinations one-way costs a single call and omits round-trip columns', async () => {
+  process.env.SEATS_API_KEY = 'test-key';
+  const requests = [];
+
+  globalThis.fetch = async (input) => {
+    requests.push(new URL(input));
+    return mockJsonResponse({
+      data: [
+        availability({
+          ID: 'o1',
+          Route: { OriginAirport: 'DCA', DestinationAirport: 'MCO' },
+          Date: '2026-11-06',
+          YAvailable: true,
+          YMileageCostRaw: 8500,
+          Source: 'american',
+        }),
+      ],
+      hasMore: false,
+    });
+  };
+
+  const result = await exploreDestinationsTool({
+    originAirport: 'DCA',
+    destinations: 'MCO',
+    outboundDate: '2026-11-06',
+    cabin: 'economy',
+  });
+  const text = result.content[0].text;
+
+  assert.equal(requests.length, 1);
+  assert.match(text, /MILES/);
+  assert.doesNotMatch(text, /RT_SAME_PROGRAM/);
 });

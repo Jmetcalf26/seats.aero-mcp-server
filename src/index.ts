@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import {
   CompareProgramsSchema,
+  ExploreDestinationsSchema,
   FindItinerariesSchema,
   GetBulkAvailSchema,
   GetFlightsSchema,
@@ -12,6 +13,7 @@ import {
   ValueAwardSchema,
 } from './schema.js';
 import { compareProgramsTool } from './tools/analysis/comparePrograms.js';
+import { exploreDestinationsTool } from './tools/analysis/exploreDestinations.js';
 import { findItinerariesTool } from './tools/analysis/findItineraries.js';
 import { priceCalendarTool } from './tools/analysis/priceCalendar.js';
 import { valueAwardTool } from './tools/analysis/valueAward.js';
@@ -38,7 +40,7 @@ function createServer() {
   const server = new McpServer(
     {
       name: 'seats-mcp',
-      version: '1.3.0',
+      version: '1.4.0',
     },
     {
       instructions: `This server provides tools to search for award flight availability through seats.aero.
@@ -57,13 +59,18 @@ Search tools (each call consumes partner API quota, roughly 1,000 calls/day):
 
 Analysis tools (these derive the answer server-side — prefer them over post-processing raw JSON):
 6. price_calendar: cheapest miles per date across a range, per program and cabin. 1-5 API calls.
-7. find_itineraries: filter itineraries by local departure/arrival window, stops, and seat count,
+7. explore_destinations: cheapest award price per DESTINATION from one or more origins, over a
+   named region set or an explicit candidate list. 1 API call one-way, 2 round-trip. Answers
+   "where can I go cheaply?". Ask which part of the world first if the user has not said.
+   Returns prices only - no flight numbers and no times, by design.
+8. find_itineraries: filter itineraries by local departure/arrival window, stops, and seat count,
    then rank by mileage, duration, or departure time. 1-3 API calls.
-8. compare_programs: group the same physical flight (same flight numbers and date) across mileage
+9. compare_programs: group the same physical flight (same flight numbers and date) across mileage
    programs to expose price differences. 1-3 API calls.
-9. value_award: cents-per-mile valuation of candidate awards against a cash price. No API calls.
+10. value_award: cents-per-mile valuation of candidate awards against a cash price. No API calls.
 
-Typical flow: price_calendar to choose a date -> find_itineraries or compare_programs to choose a
+Typical flow: explore_destinations to choose a city -> price_calendar to choose a date ->
+find_itineraries or compare_programs to choose a
 flight -> get_trips for segment detail -> value_award to check the redemption against cash.
 
 Departure and arrival times from this API carry a Z suffix but are LOCAL airport times. Do not
@@ -139,6 +146,17 @@ Sources supported: eurobonus, virginatlantic, aeromexico, american, delta, etiha
       annotations: readOnlyToolAnnotations,
     },
     priceCalendarTool
+  );
+
+  server.registerTool(
+    'explore_destinations',
+    {
+      description:
+        'Cheapest award price per destination, ranked. Answers "where can I go cheaply?".',
+      inputSchema: ExploreDestinationsSchema,
+      annotations: readOnlyToolAnnotations,
+    },
+    exploreDestinationsTool
   );
 
   server.registerTool(

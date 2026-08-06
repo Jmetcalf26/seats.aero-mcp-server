@@ -8,10 +8,14 @@ import test from 'node:test';
 
 import {
   awardFromTrip,
+  buildDestinationBoard,
   buildPriceCalendar,
   cellFor,
   compareProgramOffers,
   filterItineraries,
+  normalizeAirport,
+  resolveDestinations,
+  routeOf,
   valueAwards,
 } from '../build/core/index.js';
 
@@ -382,4 +386,331 @@ test('awardFromTrip converts minor-unit taxes to the major units valueAwards exp
 test('awardFromTrip defaults absent taxes to zero', () => {
   const input = awardFromTrip(trip({ taxes: undefined }));
   assert.equal(input.taxes, 0);
+});
+
+// ---------------------------------------------------------------- airports
+
+test('normalizeAirport accepts only real codes and never invents one', () => {
+  assert.equal(normalizeAirport('lax'), 'LAX');
+  assert.equal(normalizeAirport(' DCA '), 'DCA');
+  assert.equal(normalizeAirport(''), undefined);
+  assert.equal(normalizeAirport('XX'), undefined);
+  assert.equal(normalizeAirport('LAXX'), undefined);
+  assert.equal(normalizeAirport(undefined), undefined);
+});
+
+test('routeOf marks an unresolvable endpoint rather than leaving it blank', () => {
+  // A blank cell is what a reader fills in from the query header.
+  assert.equal(routeOf({ origin: 'DCA', destination: 'MCO' }), 'DCA-MCO');
+  assert.equal(routeOf({ origin: '', destination: 'MCO' }), '???-MCO');
+  assert.equal(routeOf({}), '???-???');
+});
+
+// ------------------------------------------------------------ destinations
+
+function avail(overrides) {
+  return {
+    TaxesCurrency: 'USD',
+    Date: '2026-11-06',
+    YAvailable: true,
+    ...overrides,
+  };
+}
+
+function leg(records, hasMore = false) {
+  return { records, hasMore };
+}
+
+const BOARD_BASE = {
+  origins: ['DCA'],
+  requested: ['BOS', 'MCO', 'MIA'],
+  cabin: 'Y',
+};
+
+test('buildDestinationBoard attributes each record to its own route, not the query', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    outbound: leg([
+      avail({
+        ID: 'a',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'MCO' },
+        YMileageCostRaw: 8500,
+        Source: 'american',
+      }),
+      avail({
+        ID: 'b',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'BOS' },
+        YMileageCostRaw: 7500,
+        Source: 'virginatlantic',
+      }),
+    ]),
+  });
+
+  assert.deepEqual(
+    board.outboundOnly.map((row) => [row.destination, row.outbound.miles]),
+    [
+      ['BOS', 7500],
+      ['MCO', 8500],
+    ]
+  );
+  assert.deepEqual(board.noSpace, ['MIA']);
+  assert.equal(board.rows.length, 0, 'one-way search yields no round-trip rows');
+});
+
+test('buildDestinationBoard excludes unresolvable routes instead of guessing', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    outbound: leg([
+      avail({ ID: 'a', Route: undefined, YMileageCostRaw: 100, Source: 'alaska' }),
+      avail({
+        ID: 'b',
+        Route: { OriginAirport: '', DestinationAirport: 'MCO' },
+        YMileageCostRaw: 200,
+        Source: 'alaska',
+      }),
+      avail({
+        ID: 'c',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'xx' },
+        YMileageCostRaw: 300,
+        Source: 'alaska',
+      }),
+    ]),
+  });
+
+  assert.equal(board.unattributed, 3);
+  assert.equal(board.outboundOnly.length, 0);
+  // Critically, the 100-mile mystery record did not become "MCO for 100".
+  assert.deepEqual([...board.noSpace].sort(), ['BOS', 'MCO', 'MIA']);
+});
+
+test('buildDestinationBoard reports records for routes nobody asked about', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    outbound: leg([
+      avail({
+        ID: 'a',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'ORD' },
+        YMileageCostRaw: 6000,
+        Source: 'united',
+      }),
+    ]),
+  });
+
+  assert.deepEqual(board.unexpected, [{ route: 'DCA-ORD', count: 1 }]);
+  assert.equal(board.outboundOnly.length, 0);
+});
+
+test('buildDestinationBoard separates a proven negative from an unfinished scan', () => {
+  const complete = buildDestinationBoard({ ...BOARD_BASE, outbound: leg([], false) });
+  assert.deepEqual(complete.noSpace, ['BOS', 'MCO', 'MIA']);
+  assert.deepEqual(complete.notReached, []);
+  assert.equal(complete.cutoffMiles, undefined);
+
+  const truncated = buildDestinationBoard({
+    ...BOARD_BASE,
+    outbound: leg(
+      [
+        avail({
+          ID: 'a',
+          Route: { OriginAirport: 'DCA', DestinationAirport: 'BOS' },
+          YMileageCostRaw: 24000,
+          Source: 'american',
+        }),
+      ],
+      true
+    ),
+  });
+  assert.deepEqual(truncated.noSpace, []);
+  assert.deepEqual(truncated.notReached, ['MCO', 'MIA']);
+  // Derived from the dearest row actually received, not assumed.
+  assert.equal(truncated.cutoffMiles, 24000);
+  assert.equal(truncated.outboundComplete, false);
+});
+
+test('buildDestinationBoard keeps mixed-program and single-program totals apart', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    requested: ['SJU'],
+    outbound: leg([
+      avail({
+        ID: 'o1',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'SJU' },
+        YMileageCostRaw: 30000,
+        Source: 'alaska',
+      }),
+      avail({
+        ID: 'o2',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'SJU' },
+        YMileageCostRaw: 35000,
+        Source: 'aeroplan',
+      }),
+    ]),
+    inbound: leg([
+      avail({
+        ID: 'i1',
+        Date: '2026-11-08',
+        Route: { OriginAirport: 'SJU', DestinationAirport: 'DCA' },
+        YMileageCostRaw: 25000,
+        Source: 'aeroplan',
+      }),
+    ]),
+  });
+
+  const row = board.rows[0];
+  // 30k Alaska out + 25k Aeroplan back is not a bookable 55k.
+  assert.equal(row.mixedTotalMiles, 55000);
+  assert.deepEqual(row.sameProgramTotal, { source: 'aeroplan', miles: 60000 });
+});
+
+test('buildDestinationBoard leaves sameProgramTotal undefined when no program has both legs', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    requested: ['SJU'],
+    outbound: leg([
+      avail({
+        ID: 'o1',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'SJU' },
+        YMileageCostRaw: 30000,
+        Source: 'alaska',
+      }),
+    ]),
+    inbound: leg([
+      avail({
+        ID: 'i1',
+        Date: '2026-11-08',
+        Route: { OriginAirport: 'SJU', DestinationAirport: 'DCA' },
+        YMileageCostRaw: 25000,
+        Source: 'aeroplan',
+      }),
+    ]),
+  });
+
+  assert.equal(board.rows[0].mixedTotalMiles, 55000);
+  assert.equal(board.rows[0].sameProgramTotal, undefined);
+});
+
+test('buildDestinationBoard never ranks a one-way price among round trips', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    requested: ['BOS', 'PUJ'],
+    outbound: leg([
+      avail({
+        ID: 'o1',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'BOS' },
+        YMileageCostRaw: 7500,
+        Source: 'american',
+      }),
+      avail({
+        ID: 'o2',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'PUJ' },
+        YMileageCostRaw: 11000,
+        Source: 'american',
+      }),
+    ]),
+    inbound: leg([
+      avail({
+        ID: 'i1',
+        Date: '2026-11-08',
+        Route: { OriginAirport: 'BOS', DestinationAirport: 'DCA' },
+        YMileageCostRaw: 7500,
+        Source: 'american',
+      }),
+    ]),
+  });
+
+  assert.deepEqual(board.rows.map((row) => row.destination), ['BOS']);
+  assert.deepEqual(board.outboundOnly.map((row) => row.destination), ['PUJ']);
+  assert.equal(board.outboundOnly[0].mixedTotalMiles, undefined);
+});
+
+test('buildDestinationBoard never adds amounts in different currencies', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    requested: ['YYZ'],
+    outbound: leg([
+      avail({
+        ID: 'o1',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'YYZ' },
+        YMileageCostRaw: 10000,
+        YTotalTaxes: 560,
+        TaxesCurrency: 'USD',
+        Source: 'american',
+      }),
+    ]),
+    inbound: leg([
+      avail({
+        ID: 'i1',
+        Date: '2026-11-08',
+        Route: { OriginAirport: 'YYZ', DestinationAirport: 'DCA' },
+        YMileageCostRaw: 10000,
+        YTotalTaxes: 6200,
+        TaxesCurrency: 'CAD',
+        Source: 'aeroplan',
+      }),
+    ]),
+  });
+
+  assert.deepEqual(board.rows[0].taxes, [
+    { currency: 'CAD', minorUnits: 6200 },
+    { currency: 'USD', minorUnits: 560 },
+  ]);
+});
+
+test('buildDestinationBoard treats an unpublished seat count as unknown, not zero', () => {
+  const board = buildDestinationBoard({
+    ...BOARD_BASE,
+    requested: ['MCO', 'MIA'],
+    minSeats: 2,
+    outbound: leg([
+      // American publishes nothing: 0 must not be read as "no seats".
+      avail({
+        ID: 'a',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'MCO' },
+        YMileageCostRaw: 9000,
+        YRemainingSeats: 0,
+        Source: 'american',
+      }),
+      // A published single seat genuinely cannot carry two passengers.
+      avail({
+        ID: 'b',
+        Route: { OriginAirport: 'DCA', DestinationAirport: 'MIA' },
+        YMileageCostRaw: 8000,
+        YRemainingSeats: 1,
+        Source: 'alaska',
+      }),
+    ]),
+  });
+
+  assert.deepEqual(board.outboundOnly.map((row) => row.destination), ['MCO']);
+  assert.equal(board.outboundOnly[0].outbound.seats, undefined);
+  assert.deepEqual(board.noSpace, ['MIA']);
+});
+
+test('resolveDestinations sorts, dedupes, and drops the origin airports', () => {
+  const resolved = resolveDestinations({
+    destinations: ['mia', 'MCO', 'MIA', 'DCA', 'nope'],
+    origins: ['DCA'],
+  });
+  // Sorted so MCO,MIA and MIA,MCO share one cache key and one API call.
+  assert.deepEqual(resolved.airports, ['MCO', 'MIA']);
+  assert.equal(resolved.setName, undefined);
+});
+
+test('resolveDestinations expands a preset and names what maxDestinations cut', () => {
+  const resolved = resolveDestinations({ region: 'canada', origins: ['DCA'], maxDestinations: 3 });
+  assert.equal(resolved.setName, 'canada');
+  assert.equal(resolved.airports.length, 3);
+  assert.ok(resolved.dropped.length > 0);
+  assert.equal(
+    new Set([...resolved.airports, ...resolved.dropped]).size,
+    resolved.airports.length + resolved.dropped.length
+  );
+});
+
+test('resolveDestinations rejects an unknown preset by name', () => {
+  assert.throws(
+    () => resolveDestinations({ region: 'atlantis', origins: ['DCA'] }),
+    /Unknown destination set "atlantis"/
+  );
+  assert.throws(() => resolveDestinations({ origins: ['DCA'] }), /destinations or region/);
 });

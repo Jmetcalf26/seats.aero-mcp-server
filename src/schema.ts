@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+import {
+  describeDestinationSets,
+  DESTINATION_SET_NAMES,
+} from './core/destinationSets.js';
+
 export const CABIN_CLASSES = [
   'economy',
   'premium',
@@ -93,6 +98,15 @@ const currencyCode = z
  * Output controls shared by every tool that renders a compact table.
  * Spread these into the schema rather than redeclaring them.
  */
+/** Inclusive day span check for an optional end date. */
+function withinDays(start?: string, end?: string, max = 4): boolean {
+  if (!start || !end) {
+    return true;
+  }
+  const days = (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000;
+  return Number.isFinite(days) && days >= 0 && days <= max;
+}
+
 export const outputControlFields = {
   raw: z
     .boolean()
@@ -308,6 +322,59 @@ export const PriceCalendarSchema = z.object({
   maxPages: maxPages(5, 2),
   ...outputControlFields,
 });
+
+export const ExploreDestinationsSchema = z
+  .object({
+    originAirport: airportList.describe(
+      'Origin airport codes, comma-delimited. Use every airport the traveller would actually fly from — DCA alone has almost no long-haul partner space, while IAD carries it.'
+    ),
+    destinations: airportList
+      .optional()
+      .describe('Explicit destination candidates, comma-delimited. Mutually exclusive with region.'),
+    region: z
+      .enum(DESTINATION_SET_NAMES)
+      .optional()
+      .describe(`Named candidate set. One of: ${describeDestinationSets()}`),
+    outboundDate: date.describe('Departure date, YYYY-MM-DD.'),
+    outboundEndDate: date
+      .optional()
+      .describe('Latest departure date. Defaults to outboundDate. At most 4 days after it.'),
+    returnDate: date
+      .optional()
+      .describe('Return date. Omit for one-way discovery. Adds one API call.'),
+    returnEndDate: date
+      .optional()
+      .describe('Latest return date. Defaults to returnDate. At most 4 days after it.'),
+    cabin: z.enum(CABIN_CLASSES).describe('Cabin to price.'),
+    minSeats: z
+      .number()
+      .int()
+      .min(1)
+      .max(9)
+      .optional()
+      .describe('Minimum published seats. Programs that publish none are never filtered out.'),
+    sources: sourceList
+      .optional()
+      .describe('Mileage programs to include. Omit to include every program.'),
+    maxDestinations: z
+      .number()
+      .int()
+      .min(1)
+      .max(40)
+      .optional()
+      .describe('Cap on candidates searched (default 25). Anything cut is named in the result.'),
+    maxPages: maxPages(2, 1),
+    ...outputControlFields,
+  })
+  .refine((value) => Boolean(value.destinations) !== Boolean(value.region), {
+    message: 'Provide exactly one of destinations or region.',
+  })
+  .refine((value) => withinDays(value.outboundDate, value.outboundEndDate, 4), {
+    message: 'outboundEndDate must be on or after outboundDate, and at most 4 days later.',
+  })
+  .refine((value) => withinDays(value.returnDate, value.returnEndDate, 4), {
+    message: 'returnEndDate must be on or after returnDate, and at most 4 days later.',
+  });
 
 export const FindItinerariesSchema = z.object({
   originAirport: airportList.describe('Origin airport codes, comma-delimited.'),

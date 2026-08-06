@@ -21,6 +21,7 @@ test('server advertises all current Seats.aero tools with JSON schemas', async (
 
     assert.deepEqual([...tools.keys()].sort(), [
       'compare_programs',
+      'explore_destinations',
       'find_itineraries',
       'get_bulk_avail',
       'get_flights',
@@ -39,6 +40,13 @@ test('server advertises all current Seats.aero tools with JSON schemas', async (
       /comma-delimited/
     );
     assert.equal(tools.get('live_search').annotations.readOnlyHint, true);
+
+    // Discovery takes exactly one of a preset or an explicit list, and its
+    // region enum is generated from the shared sets so the two cannot drift.
+    const explore = tools.get('explore_destinations').inputSchema;
+    assert.deepEqual(explore.required.sort(), ['cabin', 'originAirport', 'outboundDate']);
+    assert.ok(explore.properties.region.enum.includes('caribbean_mexico'));
+    assert.ok(explore.properties.region.enum.includes('europe'));
     assert.deepEqual(
       tools.get('live_search').inputSchema.required.sort(),
       ['departureDate', 'destinationAirport', 'originAirport', 'source']
